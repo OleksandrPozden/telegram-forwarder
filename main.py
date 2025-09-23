@@ -44,7 +44,7 @@ DELAY_BETWEEN_MESSAGES = 1  # Delay in seconds between sent messages
 TEMP_MEDIA_DIR = "temp_media"  # Temporary directory for media files
 
 # Firestore settings
-FIRESTORE_COLLECTION = "telegram_messages"  # Collection name for storing message IDs
+FIRESTORE_COLLECTION = os.getenv('FIRESTORE_COLLECTION', 'telegram_messages')  # Collection name for storing message IDs
 FIRESTORE_DATABASE = os.getenv('FIRESTORE_DATABASE', 'telegram-crypto')  # Database name
 
 class MessageGroup:
