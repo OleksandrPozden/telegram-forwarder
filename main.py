@@ -13,6 +13,7 @@ import os
 import asyncio
 import tempfile
 import shutil
+import json
 from datetime import datetime, timedelta
 from telethon import TelegramClient
 from google.cloud import firestore
@@ -21,6 +22,13 @@ from telethon.tl.functions.messages import SendMediaRequest
 import pytz
 from telethon.tl.types import InputMediaPhoto, InputMediaDocument
 from dotenv import load_dotenv
+
+# Cloud Functions imports
+try:
+    import functions_framework
+    CLOUD_FUNCTIONS_AVAILABLE = True
+except ImportError:
+    CLOUD_FUNCTIONS_AVAILABLE = False
 
 # Load environment variables
 load_dotenv()
@@ -669,6 +677,39 @@ async def main():
     finally:
         await client.disconnect()
         print("\nDisconnected from Telegram")
+
+
+@functions_framework.http
+def cloud_function_entry(request):
+    """Cloud Function entry point for HTTP triggers"""
+    try:
+        print("🚀 Starting Telegram message forwarder from Cloud Function...")
+        
+        # Run the async main function
+        asyncio.run(main())
+        
+        return {
+            'statusCode': 200,
+            'body': json.dumps({
+                'message': 'Telegram message processing completed successfully',
+                'timestamp': datetime.now().isoformat()
+            })
+        }
+        
+    except Exception as e:
+        print(f"❌ Error in Cloud Function: {e}")
+        return {
+            'statusCode': 500,
+            'body': json.dumps({
+                'error': str(e),
+                'timestamp': datetime.now().isoformat()
+            })
+        }
+
+# For Cloud Functions, we need to expose the function
+if CLOUD_FUNCTIONS_AVAILABLE:
+    # The function is already decorated above
+    pass
 
 if __name__ == "__main__":
     # Run the async main function
