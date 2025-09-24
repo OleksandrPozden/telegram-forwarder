@@ -30,19 +30,69 @@ try:
 except ImportError:
     CLOUD_FUNCTIONS_AVAILABLE = False
 
+# Google Secret Manager imports
+try:
+    from google.cloud import secretmanager
+    SECRET_MANAGER_AVAILABLE = True
+except ImportError:
+    SECRET_MANAGER_AVAILABLE = False
+
 # Load environment variables
 load_dotenv()
 
+def get_secret_or_env(secret_name, env_var_name, project_id=None):
+    """
+    Get a value from Google Secret Manager first, fallback to environment variable.
+    
+    Args:
+        secret_name: Name of the secret in Secret Manager
+        env_var_name: Name of the environment variable as fallback
+        project_id: Google Cloud project ID (optional, will be auto-detected)
+    
+    Returns:
+        The secret value or environment variable value
+    """
+    # Try Secret Manager first if available
+    if SECRET_MANAGER_AVAILABLE:
+        try:
+            client = secretmanager.SecretManagerServiceClient()
+            
+            # Auto-detect project ID if not provided
+            if not project_id:
+                project_id = os.getenv('GOOGLE_CLOUD_PROJECT') or os.getenv('GCP_PROJECT') or os.getenv('PROJECT_ID')
+            
+            if project_id:
+                secret_path = f"projects/{project_id}/secrets/{secret_name}/versions/latest"
+                response = client.access_secret_version(request={"name": secret_path})
+                secret_value = response.payload.data.decode("UTF-8")
+                print(f"✅ Retrieved {secret_name} from Secret Manager")
+                return secret_value
+        except Exception as e:
+            print(f"⚠️ Could not retrieve {secret_name} from Secret Manager: {e}")
+    
+    # Fallback to environment variable
+    env_value = os.getenv(env_var_name)
+    if env_value:
+        print(f"✅ Using {env_var_name} from environment variables")
+        return env_value
+    
+    # If neither source has the value
+    print(f"❌ Neither Secret Manager ({secret_name}) nor environment variable ({env_var_name}) found")
+    return None
+
+# Get project ID for Secret Manager
+PROJECT_ID = os.getenv('GOOGLE_CLOUD_PROJECT') or os.getenv('GCP_PROJECT') or os.getenv('PROJECT_ID')
+
 # Telegram API credentials
 # Get these from https://my.telegram.org/apps
-API_ID = os.getenv('TELEGRAM_API_ID')
-API_HASH = os.getenv('TELEGRAM_API_HASH')
-PHONE_NUMBER = os.getenv('TELEGRAM_PHONE_NUMBER')
+API_ID = get_secret_or_env('telegram-api-id', 'TELEGRAM_API_ID', PROJECT_ID)
+API_HASH = get_secret_or_env('telegram-api-hash', 'TELEGRAM_API_HASH', PROJECT_ID)
+PHONE_NUMBER = get_secret_or_env('telegram-phone-number', 'TELEGRAM_PHONE_NUMBER', PROJECT_ID)
 
-# Source channel (where to read messages from)
+# Source channel (where to read messages from) - only from environment variables
 SOURCE_CHANNEL = os.getenv('TELEGRAM_SOURCE_CHANNEL')
 
-# Target group (where to send new messages to)
+# Target group (where to send new messages to) - only from environment variables
 TARGET_GROUP = os.getenv('TELEGRAM_TARGET_GROUP')
 
 # Message recreation settings
@@ -51,9 +101,40 @@ SEND_TEXT = True   # Set to False to skip text sending
 DELAY_BETWEEN_MESSAGES = 1  # Delay in seconds between sent messages
 TEMP_MEDIA_DIR = "temp_media"  # Temporary directory for media files
 
-# Firestore settings
-FIRESTORE_COLLECTION = os.getenv('FIRESTORE_COLLECTION', 'telegram_messages')  # Collection name for storing message IDs
-FIRESTORE_DATABASE = os.getenv('FIRESTORE_DATABASE', 'telegram-crypto')  # Database name
+# Firestore settings (only from environment variables)
+FIRESTORE_COLLECTION = os.getenv('FIRESTORE_COLLECTION', 'telegram_messages')
+FIRESTORE_DATABASE = os.getenv('FIRESTORE_DATABASE', 'telegram-crypto')
+
+def validate_credentials():
+    """Validate that all required credentials are available"""
+    required_vars = {
+        'API_ID': API_ID,
+        'API_HASH': API_HASH,
+        'PHONE_NUMBER': PHONE_NUMBER,
+        'SOURCE_CHANNEL': SOURCE_CHANNEL,
+        'TARGET_GROUP': TARGET_GROUP
+    }
+    
+    missing_vars = []
+    for var_name, var_value in required_vars.items():
+        if not var_value:
+            missing_vars.append(var_name)
+    
+    if missing_vars:
+        print(f"❌ Missing required credentials: {', '.join(missing_vars)}")
+        print("\nPlease ensure these are set in either:")
+        print("1. Google Secret Manager (recommended for production)")
+        print("2. Environment variables (for local development)")
+        print("\nSecret Manager secret names:")
+        print("- telegram-api-id")
+        print("- telegram-api-hash") 
+        print("- telegram-phone-number")
+        print("- telegram-source-channel")
+        print("- telegram-target-group")
+        return False
+    
+    print("✅ All required credentials are available")
+    return True
 
 class MessageGroup:
     """Class to store a group of related messages (like media albums)"""
@@ -456,15 +537,8 @@ def group_messages(messages):
 async def main():
     """Main function to read messages and recreate them in target group"""
     
-    # Check if required environment variables are set
-    if not all([API_ID, API_HASH, PHONE_NUMBER, SOURCE_CHANNEL, TARGET_GROUP]):
-        print("Error: Please set all required environment variables:")
-        print("TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_PHONE_NUMBER")
-        print("TELEGRAM_SOURCE_CHANNEL, TELEGRAM_TARGET_GROUP")
-        print("\nYou can use either:")
-        print("- Channel/Group username (e.g., 'channelname' or '@channelname')")
-        print("- Channel/Group ID (e.g., '-1001234567890' or '2989354760')")
-        print("\nYou can get API credentials from: https://my.telegram.org/apps")
+    # Validate credentials
+    if not validate_credentials():
         return
     
     # Create the client and connect
@@ -705,11 +779,6 @@ def cloud_function_entry(request):
                 'timestamp': datetime.now().isoformat()
             })
         }
-
-# For Cloud Functions, we need to expose the function
-if CLOUD_FUNCTIONS_AVAILABLE:
-    # The function is already decorated above
-    pass
 
 if __name__ == "__main__":
     # Run the async main function

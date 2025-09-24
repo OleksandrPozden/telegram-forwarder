@@ -50,12 +50,6 @@ gcloud functions deploy ${FUNCTION_NAME} \
   --region=${REGION} \
   --memory=512MB \
   --timeout=540s \
-  --set-env-vars="FIRESTORE_COLLECTION=telegram_messages,FIRESTORE_DATABASE=telegram-crypto"
+  --set-env-vars="FIRESTORE_COLLECTION=${FIRESTORE_COLLECTION:-telegram_messages},FIRESTORE_DATABASE=${FIRESTORE_DATABASE:-telegram-crypto},TELEGRAM_SOURCE_CHANNEL=${TELEGRAM_SOURCE_CHANNEL},TELEGRAM_TARGET_GROUP=${TELEGRAM_TARGET_GROUP}"
 
 echo "✅ Cloud Function deployed successfully!"
-echo ""
-echo "Function URL:"
-gcloud functions describe ${FUNCTION_NAME} --region=${REGION} --format="value(serviceConfig.uri)"
-echo ""
-echo "To test the function:"
-echo "  curl \$(gcloud functions describe ${FUNCTION_NAME} --region=${REGION} --format='value(serviceConfig.uri)')"
