@@ -19,56 +19,44 @@ from telethon import TelegramClient
 from google.cloud import firestore
 from telethon.tl.types import Channel, MessageMediaPhoto, MessageMediaDocument
 from telethon.tl.functions.messages import SendMediaRequest
+from telethon.sessions import StringSession
 import pytz
 from telethon.tl.types import InputMediaPhoto, InputMediaDocument
 from dotenv import load_dotenv
+import io
+import functions_framework
+from google.cloud import secretmanager
 
-# Cloud Functions imports
-try:
-    import functions_framework
-    CLOUD_FUNCTIONS_AVAILABLE = True
-except ImportError:
-    CLOUD_FUNCTIONS_AVAILABLE = False
-
-# Google Secret Manager imports
-try:
-    from google.cloud import secretmanager
-    SECRET_MANAGER_AVAILABLE = True
-except ImportError:
-    SECRET_MANAGER_AVAILABLE = False
 
 # Load environment variables
 load_dotenv()
 
-def get_secret_or_env(secret_name, env_var_name, project_id=None):
+secret_manager = secretmanager.SecretManagerServiceClient()
+
+PROJECT_ID = os.getenv('GOOGLE_CLOUD_PROJECT') or os.getenv('GCP_PROJECT') or os.getenv('PROJECT_ID')
+
+
+def get_secret_or_env(secret_name, env_var_name):
     """
     Get a value from Google Secret Manager first, fallback to environment variable.
     
     Args:
         secret_name: Name of the secret in Secret Manager
         env_var_name: Name of the environment variable as fallback
-        project_id: Google Cloud project ID (optional, will be auto-detected)
     
     Returns:
         The secret value or environment variable value
     """
-    # Try Secret Manager first if available
-    if SECRET_MANAGER_AVAILABLE:
-        try:
-            client = secretmanager.SecretManagerServiceClient()
-            
-            # Auto-detect project ID if not provided
-            if not project_id:
-                project_id = os.getenv('GOOGLE_CLOUD_PROJECT') or os.getenv('GCP_PROJECT') or os.getenv('PROJECT_ID')
-            
-            if project_id:
-                secret_path = f"projects/{project_id}/secrets/{secret_name}/versions/latest"
-                response = client.access_secret_version(request={"name": secret_path})
-                secret_value = response.payload.data.decode("UTF-8")
-                print(f"✅ Retrieved {secret_name} from Secret Manager")
-                return secret_value
-        except Exception as e:
-            print(f"⚠️ Could not retrieve {secret_name} from Secret Manager: {e}")
+    try:
+        
+        if PROJECT_ID:
+            secret_path = f"projects/{PROJECT_ID}/secrets/{secret_name}/versions/latest"
+            response = secret_manager.access_secret_version(request={"name": secret_path})
+            secret_value = response.payload.data.decode("UTF-8")
+            print(f"✅ Retrieved {secret_name} from Secret Manager")
+            return secret_value
+    except Exception as e:
+        print(f"⚠️ Could not retrieve {secret_name} from Secret Manager: {e}")
     
     # Fallback to environment variable
     env_value = os.getenv(env_var_name)
@@ -80,14 +68,11 @@ def get_secret_or_env(secret_name, env_var_name, project_id=None):
     print(f"❌ Neither Secret Manager ({secret_name}) nor environment variable ({env_var_name}) found")
     return None
 
-# Get project ID for Secret Manager
-PROJECT_ID = os.getenv('GOOGLE_CLOUD_PROJECT') or os.getenv('GCP_PROJECT') or os.getenv('PROJECT_ID')
-
 # Telegram API credentials
 # Get these from https://my.telegram.org/apps
-API_ID = get_secret_or_env('telegram-api-id', 'TELEGRAM_API_ID', PROJECT_ID)
-API_HASH = get_secret_or_env('telegram-api-hash', 'TELEGRAM_API_HASH', PROJECT_ID)
-PHONE_NUMBER = get_secret_or_env('telegram-phone-number', 'TELEGRAM_PHONE_NUMBER', PROJECT_ID)
+API_ID = get_secret_or_env('telegram-api-id', 'TELEGRAM_API_ID')
+API_HASH = get_secret_or_env('telegram-api-hash', 'TELEGRAM_API_HASH')
+PHONE_NUMBER = get_secret_or_env('telegram-phone-number', 'TELEGRAM_PHONE_NUMBER')
 
 # Source channel (where to read messages from) - only from environment variables
 SOURCE_CHANNEL = os.getenv('TELEGRAM_SOURCE_CHANNEL')
@@ -534,23 +519,44 @@ def group_messages(messages):
     
     return message_groups
 
+async def authorize(client):
+    phone = input('Enter your phone number: ')
+    await client.send_code_request()
+    try:
+        await client.sign_in(phone, input('Enter the code: '))
+    except SessionPasswordNeededError:
+        await client.sign_in(password=input('Password: '))
+
 async def main():
     """Main function to read messages and recreate them in target group"""
     
     # Validate credentials
     if not validate_credentials():
         return
-    
+
+    try:
+        session_raw = secret_manager.access_secret_version(
+            request={"name": f"projects/{PROJECT_ID}/secrets/telegram-session/versions/latest"}
+        )
+        session = StringSession(session_raw.payload.data.decode())
+    except Exception as e:
+        print(f"Error: Could not retrieve session from Secret Manager: {e}")
+        session = None
+        #raise ValueError(f"Error: Could not retrieve session from Secret Manager: {e}")
     # Create the client and connect
-    client = TelegramClient('session_name', int(API_ID), API_HASH)
+    client = TelegramClient(session or 'session_name', int(API_ID), API_HASH)
     
     try:
         print("Connecting to Telegram...")
-        await client.start(phone=PHONE_NUMBER)
-        print("Successfully connected to Telegram!")
-        
+        await client.connect()
+    
+        if not await client.is_user_authorized():
+            await authorize(client)
         # Get the source channel entity
         try:
+            # for some reason we need to extract all dialogs in order to make it work
+            dialogs = await client.get_dialogs()            
+
             print(f"Connecting to source channel: {SOURCE_CHANNEL}")
             if SOURCE_CHANNEL.lstrip('-').isdigit():
                 # It's a channel ID
