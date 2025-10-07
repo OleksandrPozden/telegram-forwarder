@@ -1,6 +1,7 @@
 # Environment variables
 .env
 .dev.env
+*.env
 creds-key.json
 *.session
 # Telegram session files

@@ -35,7 +35,6 @@ secret_manager = secretmanager.SecretManagerServiceClient()
 
 PROJECT_ID = os.getenv('GOOGLE_CLOUD_PROJECT') or os.getenv('GCP_PROJECT') or os.getenv('PROJECT_ID')
 
-
 def get_secret_or_env(secret_name, env_var_name):
     """
     Get a value from Google Secret Manager first, fallback to environment variable.
@@ -55,6 +54,7 @@ def get_secret_or_env(secret_name, env_var_name):
             secret_value = response.payload.data.decode("UTF-8")
             print(f"✅ Retrieved {secret_name} from Secret Manager")
             return secret_value
+        raise Exception(f"PROJECT_ID is not set")
     except Exception as e:
         print(f"⚠️ Could not retrieve {secret_name} from Secret Manager: {e}")
     
